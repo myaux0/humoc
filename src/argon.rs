@@ -1,147 +1,106 @@
 use std::fmt;
 
-use argon2_rust::params::{Memory, TagLen};
-use argon2_rust::{Algorithm, Argon2, Params, Version};
+use argon2_rust::params::{Memory, ParamsBuilder, TagLen};
+use argon2_rust::{Algorithm, Argon2, Error, Params, Version};
 use hkdf::Hkdf;
 use sha2::Sha256;
 
-pub const fn mem_kib(n: u32) -> u32 {
-    n
-}
+/// Длина ключа, байт.
+pub const KEY_LEN: usize = 32;
 
-pub const fn mem_mib(n: u32) -> u32 {
-    n << 10
-}
-
-pub const fn mem_gib(n: u32) -> u32 {
-    n << 20
-}
-
+/// Параметры Argon2id.
+///
+/// Обёртка над [`Params`] из `argon2-rust`: параметры валидируются один раз
+/// при создании, а не при каждом хешировании.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ArgonParams {
-    pub iterations: u32,
-    pub parallelism: u8,
-    pub memory: u32,
-}
-
-pub const DEFAULT_ARGON_PARAMS: ArgonParams = ArgonParams {
-    iterations: 3,
-    parallelism: 4,
-    memory: mem_mib(256),
-};
-
-pub const LOW_ARGON_PARAMS: ArgonParams = ArgonParams {
-    iterations: 3,
-    parallelism: 4,
-    memory: mem_mib(64),
-};
-
-pub const HIGH_ARGON_PARAMS: ArgonParams = ArgonParams {
-    iterations: 3,
-    parallelism: 4,
-    memory: mem_gib(1),
-};
-
-pub const PARANOID_ARGON_PARAMS: ArgonParams = ArgonParams {
-    iterations: 1,
-    parallelism: 4,
-    memory: mem_gib(2),
-};
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ArgonError {
-    Iterations,
-    Parallelism,
-    Memory { memory: u32, minimum: u32 },
-}
-
-impl fmt::Display for ArgonError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match *self {
-            ArgonError::Iterations => {
-                write!(f, "argon2: iterations must be >= 1")
-            }
-            ArgonError::Parallelism => {
-                write!(f, "argon2: parallelism must be >= 1")
-            }
-            ArgonError::Memory { memory, minimum } => write!(
-                f,
-                "argon2: memory ({memory} KiB) must be at least 8*parallelism ({minimum} KiB)"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for ArgonError {}
+pub struct ArgonParams(Params);
 
 impl ArgonParams {
-    /// Проверяет базовые ограничения Argon2id.
-    pub fn validate(&self) -> Result<(), ArgonError> {
-        if self.iterations < 1 {
-            return Err(ArgonError::Iterations);
-        }
-        if self.parallelism < 1 {
-            return Err(ArgonError::Parallelism);
-        }
-        let minimum = 8 * u32::from(self.parallelism);
-        if self.memory < minimum {
-            return Err(ArgonError::Memory {
-                memory: self.memory,
-                minimum,
-            });
-        }
-        Ok(())
-    }
+    /// 256 MiB, 3 прохода, 4 lane.
+    pub const DEFAULT: Self = Self::preset(3, 4, Memory::mib(256));
 
-    pub fn hash(&self, password: &[u8], salt: &[u8]) -> Key {
-        let params = Params::builder()
-            .memory(Memory::kib(u64::from(self.memory)))
-            .passes(self.iterations)
-            .lanes(u32::from(self.parallelism))
-            .tag_len(TagLen::bytes(Key::LEN as u64))
+    /// 64 MiB, 3 прохода, 4 lane.
+    pub const LOW: Self = Self::preset(3, 4, Memory::mib(64));
+
+    /// 1 GiB, 3 прохода, 4 lane.
+    pub const HIGH: Self = Self::preset(3, 4, Memory::gib(1));
+
+    /// 2 GiB, 1 проход, 4 lane.
+    pub const PARANOID: Self = Self::preset(1, 4, Memory::gib(2));
+
+    /// Создаёт параметры и сразу проверяет их корректность.
+    pub fn new(iterations: u32, parallelism: u32, memory: Memory) -> Result<Self, Error> {
+        Self::builder(iterations, parallelism, memory)
             .build()
-            .expect("argon2: invalid params");
+            .map(Self)
+    }
 
-        let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
-        let mut out = [0u8; Key::LEN];
-        argon2
-            .hash_into(password, salt, &mut out)
-            .expect("argon2: hashing failed");
-        Key(out)
+    /// Хеширует пароль с помощью Argon2id.
+    pub fn hash(&self, password: &[u8], salt: &[u8]) -> Result<Key, Error> {
+        let mut key = [0; KEY_LEN];
+        Argon2::new(Algorithm::Argon2id, Version::V0x13, self.0)
+            .hash_into(password, salt, &mut key)?;
+        Ok(Key(key))
+    }
+
+    const fn preset(iterations: u32, parallelism: u32, memory: Memory) -> Self {
+        Self(Self::builder(iterations, parallelism, memory).build_or_panic())
+    }
+
+    const fn builder(iterations: u32, parallelism: u32, memory: Memory) -> ParamsBuilder {
+        Params::builder()
+            .memory(memory)
+            .passes(iterations)
+            .lanes(parallelism)
+            .tag_len(TagLen::bytes(KEY_LEN as u64))
     }
 }
 
-pub fn new_argon_params(
-    iterations: u32,
-    parallelism: u8,
-    memory: u32,
-) -> Result<ArgonParams, ArgonError> {
-    let params = ArgonParams {
-        iterations,
-        parallelism,
-        memory,
-    };
-    params.validate()?;
-    Ok(params)
+impl Default for ArgonParams {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct Key([u8; Key::LEN]);
+/// 256-битный производный ключ.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Key([u8; KEY_LEN]);
 
 impl Key {
-    pub const LEN: usize = 32;
+    pub const fn from_bytes(bytes: [u8; KEY_LEN]) -> Self {
+        Self(bytes)
+    }
 
-    pub fn as_bytes(&self) -> &[u8; Self::LEN] {
+    pub const fn as_bytes(&self) -> &[u8; KEY_LEN] {
         &self.0
     }
 
-    pub fn derive(&self, info: &str) -> Key {
+    /// Выводит дочерний ключ через HKDF-SHA256.
+    pub fn derive(&self, info: &str) -> Self {
         let hkdf = Hkdf::<Sha256>::from_prk(&self.0)
-            .expect("key is a valid HKDF-SHA256 pseudorandom key");
-        let mut out = [0u8; Self::LEN];
-        hkdf.expand(info.as_bytes(), &mut out)
-            .expect("32 bytes is a valid HKDF output length");
-        Key(out)
+            .expect("32-byte key is a valid HKDF-SHA256 pseudorandom key");
+        let mut key = [0; KEY_LEN];
+        hkdf.expand(info.as_bytes(), &mut key)
+            .expect("KEY_LEN is a valid HKDF output length");
+        Self(key)
+    }
+}
+
+impl AsRef<[u8]> for Key {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl From<[u8; KEY_LEN]> for Key {
+    fn from(bytes: [u8; KEY_LEN]) -> Self {
+        Self(bytes)
+    }
+}
+
+impl From<Key> for [u8; KEY_LEN] {
+    fn from(key: Key) -> Self {
+        key.0
     }
 }
 
@@ -165,40 +124,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn validate_rejects_zero_iterations() {
-        let params = ArgonParams {
-            iterations: 0,
-            parallelism: 1,
-            memory: 8,
-        };
-        assert_eq!(params.validate(), Err(ArgonError::Iterations));
+    fn new_rejects_zero_iterations() {
+        assert_eq!(
+            ArgonParams::new(0, 1, Memory::kib(8)),
+            Err(Error::TimeTooSmall)
+        );
     }
 
     #[test]
-    fn validate_rejects_too_little_memory() {
-        let params = ArgonParams {
-            iterations: 1,
-            parallelism: 2,
-            memory: 15,
-        };
+    fn new_rejects_zero_parallelism() {
         assert_eq!(
-            params.validate(),
-            Err(ArgonError::Memory {
-                memory: 15,
-                minimum: 16,
-            })
+            ArgonParams::new(1, 0, Memory::kib(8)),
+            Err(Error::LanesTooFew)
+        );
+    }
+
+    #[test]
+    fn new_rejects_too_little_memory() {
+        assert_eq!(
+            ArgonParams::new(1, 2, Memory::kib(15)),
+            Err(Error::MemoryTooLittle)
         );
     }
 
     #[test]
     fn hash_and_derive_are_deterministic() {
-        let params = new_argon_params(1, 1, 64).unwrap();
-        assert_eq!(
-            params.hash(b"password", b"somesalt"),
-            params.hash(b"password", b"somesalt")
-        );
+        let params = ArgonParams::new(1, 1, Memory::kib(64)).unwrap();
+        let key = params.hash(b"password", b"somesalt").unwrap();
 
-        let key = params.hash(b"password", b"somesalt");
+        assert_eq!(key, params.hash(b"password", b"somesalt").unwrap());
         assert_eq!(key.derive("space:main"), key.derive("space:main"));
         assert_ne!(key.derive("space:main"), key.derive("space:other"));
     }

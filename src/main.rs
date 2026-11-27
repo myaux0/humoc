@@ -1,10 +1,12 @@
-use humoc::argon::{mem_mib, new_argon_params};
+use humoc::{ArgonParams, Memory};
 
-fn main() {
-    let params = new_argon_params(3, 4, mem_mib(256)).expect("invalid argon2 params");
-    let key = params.hash(b"password", b"somesalt");
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let params = ArgonParams::new(3, 4, Memory::mib(256))?;
+    let key = params.hash(b"password", b"somesalt")?;
     println!("{key:x}");
 
     let derived = key.derive("space:main");
     println!("{derived:x}");
+
+    Ok(())
 }
