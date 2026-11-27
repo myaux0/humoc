@@ -1,40 +1,46 @@
 package main
 
 import (
-	"fmt"
+	"crypto/hkdf"
+	"crypto/sha256"
 	"errors"
-	"golang.org/x/crypro/argon2"
+	"fmt"
+
+	"golang.org/x/crypto/argon2"
 )
 
 func MemKib(n uint32) uint32 { return n }
 func MemMib(n uint32) uint32 { return n << 10 }
 func MemGib(n uint32) uint32 { return n << 20 }
 
-type ArgonParams struct{
-	Iterations uint32
+type ArgonParams struct {
+	Iterations  uint32
 	Parallelism uint8
-	Memory uint32
-} 
+	Memory      uint32
+}
 
 var DefaultArgonParams ArgonParams = ArgonParams{
-	Iterations: 3,
-	Parallelism: 4, 
-	Memory: MemMib(256),
+	Iterations:  3,
+	Parallelism: 4,
+	Memory:      MemMib(256),
 }
+
 var LowArgonParams ArgonParams = ArgonParams{
-	Iterations: 3,
-	Parallelism: 4, 
-	Memory: MemMib(64),
+	Iterations:  3,
+	Parallelism: 4,
+	Memory:      MemMib(64),
 }
+
 var HighArgonParams ArgonParams = ArgonParams{
-	Iterations: 3,
-	Parallelism: 4, 
-	Memory: MemGib(1),
+	Iterations:  3,
+	Parallelism: 4,
+	Memory:      MemGib(1),
 }
+
 var ParanoidArgonParams ArgonParams = ArgonParams{
-	Iterations: 1,
-	Parallelism: 4, 
-	Memory: MemGib(2),
+	Iterations:  1,
+	Parallelism: 4,
+	Memory:      MemGib(2),
 }
 
 // Validate проверяет базовые ограничения Argon2id.
@@ -57,10 +63,20 @@ func (p ArgonParams) Validate() error {
 func NewArgonParams(iterations uint32, parallelism uint8, memory uint32) (ArgonParams, error) {
 	p := ArgonParams{iterations, parallelism, memory}
 	err := p.Validate()
-	if err != nil { return p, nil } else { return nil, err }
+	return p, err
 }
 
 type Key [32]byte
+
+func (k Key) Derive(info string) Key {
+	var out Key
+	child, err := hkdf.Expand(sha256.New, k[:], info, 32)
+	if err != nil {
+		panic(err)
+	}
+	copy(out[:], child)
+	return out
+}
 
 func (p ArgonParams) Hash(password, salt []byte) Key {
 	var out Key
