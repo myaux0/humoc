@@ -1,6 +1,7 @@
 use std::fmt;
 
-use argon2::{Algorithm, Argon2, Params, Version};
+use argon2_rust::params::{Memory, TagLen};
+use argon2_rust::{Algorithm, Argon2, Params, Version};
 use hkdf::Hkdf;
 use sha2::Sha256;
 
@@ -93,18 +94,18 @@ impl ArgonParams {
     }
 
     pub fn hash(&self, password: &[u8], salt: &[u8]) -> Key {
-        let params = Params::new(
-            self.memory,
-            self.iterations,
-            u32::from(self.parallelism),
-            Some(Key::LEN),
-        )
-        .expect("argon2: invalid params");
+        let params = Params::builder()
+            .memory(Memory::kib(u64::from(self.memory)))
+            .passes(self.iterations)
+            .lanes(u32::from(self.parallelism))
+            .tag_len(TagLen::bytes(Key::LEN as u64))
+            .build()
+            .expect("argon2: invalid params");
 
         let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
         let mut out = [0u8; Key::LEN];
         argon2
-            .hash_password_into(password, salt, &mut out)
+            .hash_into(password, salt, &mut out)
             .expect("argon2: hashing failed");
         Key(out)
     }
